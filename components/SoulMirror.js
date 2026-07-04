@@ -1,6 +1,8 @@
 "use client";
 import { useState, useRef, useEffect, useCallback } from "react";
 
+const STORAGE_KEY = "soul-mirror-entries";
+
 const EMOTIONS = {
   joy:         { ru: "радость",       color: "#F5C842" },
   gratitude:   { ru: "благодарность", color: "#A8D5A2" },
@@ -45,6 +47,17 @@ function getTopEmotion(entries) {
   const freq = {};
   all.forEach((e) => { freq[e] = (freq[e] || 0) + 1; });
   return Object.entries(freq).sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+function loadEntries() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch { return []; }
+}
+
+function saveEntries(entries) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); } catch {}
 }
 
 function EmotionTag({ emotion }) {
@@ -186,6 +199,60 @@ function InsightsTab({ entries }) {
   );
 }
 
+// ── Voice Button ─────────────────────────────────────────────────────────────
+function VoiceButton({ onResult, disabled }) {
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef(null);
+
+  const toggle = useCallback(() => {
+    if (!("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
+      alert("Голосовой ввод не поддерживается в этом браузере. Используй Chrome или Safari.");
+      return;
+    }
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new SR();
+    rec.lang = "ru-RU";
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      const text = e.results[0][0].transcript;
+      onResult(text);
+      setListening(false);
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    rec.start();
+    setListening(true);
+  }, [listening, onResult]);
+
+  return (
+    <button
+      onClick={toggle}
+      disabled={disabled}
+      title={listening ? "Остановить запись" : "Голосовой ввод"}
+      style={{
+        width: 40, height: 40, borderRadius: "50%", border: "none",
+        cursor: disabled ? "default" : "pointer",
+        background: listening ? "#E07050" : "#ffffff10",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        fontSize: 18, transition: "all .2s", flexShrink: 0,
+        boxShadow: listening ? "0 0 0 4px #E0705040" : "none",
+        animation: listening ? "pulse-ring 1.5s ease-in-out infinite" : "none",
+      }}
+    >
+      {listening ? "⏹" : "🎙"}
+      <style>{`@keyframes pulse-ring{0%,100%{box-shadow:0 0 0 4px #E0705040}50%{box-shadow:0 0 0 8px #E0705020}}`}</style>
+    </button>
+  );
+}
+
+// ── MAIN ─────────────────────────────────────────────────────────────────────
 export default function SoulMirror() {
   const [entries, setEntries] = useState([]);
   const [input, setInput] = useState("");
@@ -194,6 +261,12 @@ export default function SoulMirror() {
   const [latestId, setLatestId] = useState(null);
   const taRef = useRef(null);
 
+  // Load from localStorage on mount
+  useEffect(() => {
+    setEntries(loadEntries());
+  }, []);
+
+  // Auto-resize textarea
   useEffect(() => {
     const el = taRef.current;
     if (!el) return;
@@ -207,7 +280,8 @@ export default function SoulMirror() {
     setInput("");
     setLoading(true);
 
-    const history = [...entries].reverse().slice(0, 6).flatMap((e) => [
+    const currentEntries = loadEntries();
+    const history = [...currentEntries].reverse().slice(0, 6).flatMap((e) => [
       { role: "user", content: e.userText },
       { role: "assistant", content: e.rawAI || e.aiText || "..." },
     ]);
@@ -232,14 +306,20 @@ export default function SoulMirror() {
       newEntry.error = "Нет соединения";
     }
 
-    setEntries((prev) => [newEntry, ...prev]);
+    const updated = [newEntry, ...currentEntries];
+    setEntries(updated);
+    saveEntries(updated);
     setLatestId(id);
     setLoading(false);
-  }, [input, loading, entries]);
+  }, [input, loading]);
 
   const onKey = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); submit(); }
   };
+
+  const handleVoiceResult = useCallback((text) => {
+    setInput((prev) => prev ? prev + " " + text : text);
+  }, []);
 
   const topEmotion = getTopEmotion(entries);
   const topColor = topEmotion ? EMOTIONS[topEmotion]?.color : "#7060A0";
@@ -285,8 +365,9 @@ export default function SoulMirror() {
                   fontSize: 15, lineHeight: 1.65, fontFamily: "inherit", boxSizing: "border-box",
                 }}
               />
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
-                <span style={{ fontSize: 11, color: "#333" }}>⌘ Enter</span>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, gap: 8 }}>
+                <VoiceButton onResult={handleVoiceResult} disabled={loading} />
+                <span style={{ fontSize: 11, color: "#333", flex: 1 }}>⌘ Enter</span>
                 <button onClick={submit} disabled={!input.trim() || loading} style={{
                   padding: "8px 20px", borderRadius: 12, border: "none",
                   fontSize: 13.5, fontWeight: 500,
